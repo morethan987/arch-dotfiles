@@ -1,0 +1,33 @@
+prx() {
+    local proxy_server="127.0.0.1:7890"
+
+    case "${1:-help}" in
+        on)
+            export http_proxy="http://${proxy_server}"
+            export https_proxy="http://${proxy_server}"
+            export all_proxy="socks5://${proxy_server}"
+            echo "Terminal Proxy set to: ${proxy_server}"
+            ;;
+
+        off)
+            unset http_proxy
+            unset https_proxy
+            unset all_proxy
+            echo "Terminal Proxy removed."
+            ;;
+
+        help|-h|--help)
+            echo "prx - Proxy Management Tool"
+            echo "Usage:"
+            echo "  prx on   : Enable proxy (${proxy_server})"
+            echo "  prx off  : Disable proxy"
+            echo "  prx help : Show this message"
+            ;;
+
+        *)
+            echo "Unknown argument: $1"
+            echo "Usage: prx {on|off|help}"
+            return 1
+            ;;
+    esac
+}
