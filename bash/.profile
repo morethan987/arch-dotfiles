@@ -15,7 +15,7 @@ fi
 # add PATH
 add_to_path "$HOME/.local/bin"
 add_to_path "$HOME/bin"
-add_to_path "$HOME/.fzf/bin"
+add_to_path "/usr/local/cuda/bin"
 
 # include .bashrc if running bash
 if [ -n "$BASH_VERSION" ]; then
