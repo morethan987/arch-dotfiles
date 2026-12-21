@@ -361,16 +361,9 @@ window-rule {
 
 window-rule {
     match app-id=r#"dev\.zed\.Zed"#
-    open-maximized true
-}
-
-window-rule {
-    match app-id=r#"Zotero"#
-    open-maximized true
-}
-
-window-rule {
     match app-id=r#"obsidian"#
+    match app-id=r#"helium"#
+    match app-id=r#"superproductivity"#
     open-maximized true
 }
 
@@ -708,9 +701,12 @@ binds {
     // Mod+Space       { switch-layout "next"; }
     // Mod+Shift+Space { switch-layout "prev"; }
 
-    Print { screenshot; }
-    Ctrl+Print { screenshot-screen; }
-    Alt+Print { screenshot-window; }
+    // Print { screenshot; }
+    // Ctrl+Print { screenshot-screen; }
+    // Alt+Print { screenshot-window; }
+    Print { spawn-sh "noctalia msg screenshot-region"; }
+    Ctrl+Print { spawn-sh "noctalia msg screenshot-fullscreen"; }
+    Alt+Print { spawn-sh "noctalia msg screenshot-window"; }
 
     // Applications such as remote-desktop clients and software KVM switches may
     // request that niri stops processing the keyboard shortcuts defined here
