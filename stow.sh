@@ -20,7 +20,12 @@ case ${1:?usage: stow.sh <laptop|headlessarch|gpu-server>} in
   *) echo "unknown profile: $1" >&2; exit 1;;
 esac
 
-stow -R "${pkgs[@]}"
+# Restow one package at a time: GNU Stow 2.4.1 crashes with
+# "unstow_contents() called with invalid target" when -R unfolds a
+# shared directory (e.g. ~/.config/mise) across multiple packages in one call.
+for p in "${pkgs[@]}"; do
+  stow -R "$p"
+done
 if ((${#enable[@]})); then
   systemctl --user daemon-reload
   systemctl --user enable "${enable[@]}"
