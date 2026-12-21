@@ -1,0 +1,5 @@
+# Tools only headlessarch needs
+[tools]
+uv = "latest"
+herdr = "latest"
+prek = "latest"

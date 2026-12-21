@@ -1,20 +1,15 @@
+# Tools shared by every machine; machine-specific ones live in host-<profile>/.config/mise/conf.d/
 [tools]
 "aqua:go-task/task" = "latest"
 bun = "latest"
 gh = "latest"
 go = "latest"
-hugo = "latest"
-rust = {version = "latest", components = "rust-analyzer"}
 usage = "latest"
-zig = "master"
 "go:golang.org/x/tools/gopls" = "latest"
 
 [tools."github:can1357/oh-my-pi"]
 version = "latest"
 minimum_release_age = "0d"
-
-[settings.cargo]
-binstall = true
 
 [settings.npm]
 package_manager = "bun"

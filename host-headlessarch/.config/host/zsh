@@ -1,0 +1,3 @@
+# Catppuccin Mocha blue
+prompt_main="%{$fg[blue]%}"
+prompt_accent="%{$fg[blue]%}"

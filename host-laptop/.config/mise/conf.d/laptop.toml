@@ -1,0 +1,8 @@
+# Tools only the laptop needs
+[tools]
+hugo = "latest"
+zig = "master"
+rust = {version = "latest", components = ["rust-analyzer"]}
+
+[settings.cargo]
+binstall = true
