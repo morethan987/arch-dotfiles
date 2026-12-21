@@ -55,7 +55,9 @@ gh auth login
 
 # or generate ssh key by yourself
 # name your file as github
-ssh-keygen -t rsa -b 4096 -C "2404385626@qq.com"
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+ssh-keygen -t rsa -b 4096 -C "2404385626@qq.com" -f ~/.ssh/github -N ""
 eval "$(ssh-agent -s)"
 ssh-add ~/.ssh/github
 cat >> ~/.ssh/config <<'EOF'
@@ -64,6 +66,22 @@ Host github.com
     User git
     IdentityFile ~/.ssh/github
 EOF
+cat ~/.ssh/github.pub
+
+echo -e "\033[31m"
+echo "============================================================"
+echo "  [ MANUAL ACTION REQUIRED ]"
+echo "  Copy the public key above and add it to GitHub:"
+echo "  https://github.com/settings/ssh/new"
+echo "  Title: any name you like"
+echo "  Key: paste the entire ssh-rsa ... line shown above"
+echo "  After uploading, press Enter to continue."
+echo "============================================================"
+echo -e "\033[0m"
+
+read -r -p "Press Enter after uploading the key to GitHub..."
+
+ssh -T git@github.com
 
 cd
 # install pueue
@@ -85,6 +103,9 @@ curl -fsSL https://mise.run | sh
 # fix /etc/environment not loaded
 # usually caused by docker container
 sudo sh -c 'echo "set -a; [ -f /etc/environment ] && . /etc/environment; set +a" > /etc/profile.d/load_env.sh'
+
+# install herdr
+curl -fsSL https://herdr.dev/install.sh | sh
 
 # install omp
 curl -fsSL https://omp.sh/install | sh
