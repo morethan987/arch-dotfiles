@@ -6,7 +6,7 @@
 // To see the default key bindings run `zed: open default keymap`
 // from the command palette.
 [
-  //helix
+  // Helix
   {
     "context": "Editor && vim_mode == helix_normal",
     "bindings": {
@@ -23,24 +23,26 @@
     },
   },
   {
+    "context": "Editor && (showing_code_actions || showing_completions)",
+    "bindings": {
+      "tab": "editor::ContextMenuNext",
+      "shift-tab": "editor::ContextMenuPrevious",
+    },
+  },
+  {
     "context": "(vim_mode == helix_normal || vim_mode == helix_select) && !menu",
     "bindings": {
       // Helix Space mode
-      "space a": "editor::ToggleCodeActions",
+      // "space a": "editor::ToggleCodeActions",
       "space d": "diagnostics::DeployCurrentFile",
-      "space shift-d": "diagnostics::Deploy"
-    }
+      "space shift-d": "diagnostics::Deploy",
+    },
   },
   // basic
   {
     "context": "Workspace",
     "bindings": {
-      "shift shift": "text_finder::Toggle"
-    },
-  },
-  {
-    "context": "Workspace",
-    "bindings": {
+      "shift shift": "text_finder::Toggle",
       "~ ~": "workspace::OpenInTerminal",
     },
   },
@@ -49,15 +51,22 @@
     "bindings": {
       "alt-j": "project_panel::ScrollDown",
       "alt-k": "project_panel::ScrollUp",
-      "g e": "menu::SelectLast"
+      "g e": "menu::SelectLast",
     },
   },
   {
     "bindings": {
       "alt-shift-o": [
         "projects::OpenRemote",
-        { "from_existing_connection": false }
-      ]
-    }
-  }
+        { "from_existing_connection": false },
+      ],
+    },
+  },
+  {
+    "context": "Terminal",
+    "bindings": {
+      "ctrl-shift-o": "terminal::OpenOutputInEditor",
+      "ctrl-shift-s": "terminal::OpenSelectionInEditor",
+    },
+  },
 ]

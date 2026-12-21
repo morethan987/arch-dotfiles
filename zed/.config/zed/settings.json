@@ -77,6 +77,7 @@
     "git_status": false,
   },
   "title_bar": {
+    "show": "never",
     "show_branch_status_icon": true,
     "show_menus": false,
   },
@@ -85,8 +86,10 @@
   "inlay_hints": { "show_value_hints": false },
 
   //vim
-  "vim_mode": true,
   "helix_mode": true,
+  "vim":{
+    "use_system_clipboard":"never",
+  },
 
   // remote dev
   "ssh_connections": [
@@ -95,30 +98,46 @@
       "args": [],
       "projects": [
         {
-          "paths": ["/root/cs336/assignment1-basics"],
-        },
+          "paths": [
+            "/root/cs336/assignment1-basics"
+          ]
+        }
       ],
-      "upload_binary_over_ssh": true,
+      "upload_binary_over_ssh": true
     },
     {
       "host": "wn-a100",
       "args": [],
       "projects": [
         {
-          "paths": ["/home/mr/github/eai-from-scratch"],
+          "paths": [
+            "/home/mr/github/eai-from-scratch"
+          ]
         },
+        {
+          "paths": [
+            "/home/mr/github/loopformer"
+          ]
+        },
+        {
+          "paths": [
+            "/home/mr/github/my_research"
+          ]
+        }
       ],
-      "upload_binary_over_ssh": true,
+      "upload_binary_over_ssh": true
     },
     {
       "host": "home",
       "args": [],
       "projects": [
         {
-          "paths": ["/home/morethan/github/cs336-assignment1-basics"],
-        },
-      ],
-    },
+          "paths": [
+            "/home/morethan/github/cs336-assignment1-basics"
+          ]
+        }
+      ]
+    }
   ],
 
   // language server
