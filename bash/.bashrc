@@ -91,6 +91,13 @@ fi
 #   sleep 10; alert
 alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo error)" "$(history|tail -n1|sed -e '\''s/^\s*[0-9]\+\s*//;s/[;&|]\s*alert$//'\'')"'
  
+# mise
+# activate mise as early as possible to make sure excutables
+# be correctly found
+if command -v mise &> /dev/null; then
+  eval "$(mise activate bash)"
+fi
+
 # Alias definitions.
 # You may want to put all your additions into a separate file like
 # ~/.bash_aliases, instead of adding them here directly.
@@ -126,11 +133,6 @@ if ! shopt -oq posix; then
   elif [ -f /etc/bash_completion ]; then
     . /etc/bash_completion
   fi
-fi
-
-# mise
-if command -v mise &> /dev/null; then
-  eval "$(mise activate bash)"
 fi
 
 # zoxide
