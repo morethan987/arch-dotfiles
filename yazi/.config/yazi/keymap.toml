@@ -22,7 +22,7 @@ prepend_keymap = [
     { on = "<A-k>", run = "arrow -50%", desc = "Page half up" },
 
     # rename
-    { on = "c", run = "rename --cursor=before_ext", desc = "Rename" },
+    { on = "c", run = "rename --empty=stem --cursor=start", desc = "Rename" },
 
     # file picker
     { on = [ "<Space>", "f", ], run = "plugin fzf", desc = "File picker (fzf)" },
@@ -53,7 +53,6 @@ prepend_keymap = [
     { on = [ "y", "n", ], run = "copy name_without_ext", desc = "Copy file without extention" },
 
     { on = [ "y", "y", ], run = "yank", desc = "Yank files" },
-    { on = "X", run = "yank --cut", desc = "Cut files" },
     { on = "p", run = "paste", desc = "Paste files" },
     { on = "P", run = "paste --force", desc = "Force paste files" },
     { on = "Y", run = "unyank", desc = "Cancel yank" },
@@ -63,4 +62,15 @@ prepend_keymap = [
 
     # tasks
     { on = [ "<Space>", "t", ], run = "tasks:show", desc = "Tasks" },
+
+    # gvfs (mount & phone)
+    { on = [ "<Space>", "m", "m", ], run = "plugin gvfs -- select-then-mount --jump", desc = "Mount device and jump" },
+    { on = [ "<Space>", "m", "u", ], run = "plugin gvfs -- select-then-unmount", desc = "Unmount device" },
+    { on = [ "g", "m", ], run = "plugin gvfs -- jump-to-device", desc = "Go to mounted device" },
+    { on = [ "g", "b", ], run = "plugin gvfs -- jump-back-prev-cwd", desc = "Go back before mount/jump" },
+
+    # send files with ap
+    { on = [ "<Space>", "a", "s" ], run = "plugin ap", desc = "Airpipe: send files" },
+    { on = [ "<Space>", "a", "c" ], run = "plugin ap -- clipboard", desc = "Airpipe: send clipboard" },
+    { on = [ "<Space>", "a", "i" ], run = "plugin ap -- status", desc = "Airpipe: status" },
 ]

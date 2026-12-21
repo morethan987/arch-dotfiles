@@ -10,6 +10,14 @@ edit = [
 
 [plugin]
 thumbnail = true
+prepend_preloaders = [
+  { url = "/run/user/*/gvfs/**/*", run = "noop" },
+]
+
+prepend_previewers = [
+  { url = "folder/*", run = "folder" },
+  { url = "/run/user/*/gvfs/**/*", run = "noop" },
+]
 
 [preview]
 image = false
