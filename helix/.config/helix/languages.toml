@@ -1,11 +1,33 @@
-# [[language]]
-# name = "python"
-# language-servers = [ "basedpyright", "ruff" ]
-# auto-format = true
+[[language]]
+name = "python"
+language-servers = [ "ty", "ruff" ]
+auto-format = true
 
-# [language-server.ruff]
-# command = "ruff"
-# args = ["server"]
+[language.debugger]
+name = "debugpy"
+transport = "stdio"
+command = "setsid"
+args = ["uv", "run", "python", "-m", "debugpy.adapter"]
+
+[[language.debugger.templates]]
+name = "launch:default"
+request = "launch"
+completion = [ { name = "entrypoint", completion = "filename", default = "." } ]
+args = { mode = "debug", program = "{0}" }
+
+[[language.debugger.templates]]
+name = "attach"
+request = "attach"
+completion = []
+args = {}
+
+[language-server.ruff]
+command = "ruff"
+args = ["server"]
+
+[language-server.ty]
+command = "ty"
+args = ["server"]
 
 [[language]]
 name = "markdown"
@@ -31,6 +53,7 @@ command = "tinymist"
 
 [language-server.tinymist.config]
 projectResolution = "lockDatabase"
+formatterPrintWidth = 200
 
 [[language]]
 name = "beancount"
