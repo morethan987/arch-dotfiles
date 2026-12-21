@@ -96,13 +96,25 @@ alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo
 # ~/.bash_aliases, instead of adding them here directly.
 # See /usr/share/doc/bash-doc/examples in the bash-doc package.
  
-if [ -f ~/.aliases ]; then
-    . ~/.aliases
+# aliases
+ALIASES_FILE="$HOME/.aliases"
+if [ -f "$ALIASES_FILE" ]; then
+    source "$ALIASES_FILE"
 fi
 
 # envs
-if [ -f ~/.envs ]; then
-    . ~/.envs
+ENVS_FILE="$HOME/.envs"
+if [ -f "$ENVS_FILE" ]; then
+    source "$ENVS_FILE"
+fi
+
+# functions
+FUNCTIONS_DIR="$HOME/.functions"
+if [[ -d "$FUNCTIONS_DIR" ]]; then
+    for f in "$FUNCTIONS_DIR"/*; do
+        [[ -f "$f" ]] || continue
+        source "$f"
+    done
 fi
  
 # enable programmable completion features (you don't need to enable
@@ -116,3 +128,20 @@ if ! shopt -oq posix; then
   fi
 fi
 
+# mise
+if command -v mise &> /dev/null; then
+  eval "$(mise activate bash)"
+fi
+
+# zoxide
+if command -v zoxide >/dev/null 2>&1; then
+  eval "$(zoxide init --cmd cd bash)"
+fi
+
+# fzf
+if command -v fzf &> /dev/null; then
+  source <(fzf --bash)
+  export FZF_DEFAULT_OPTS='
+    --bind=alt-j:half-page-down,alt-k:half-page-up
+  '
+fi
