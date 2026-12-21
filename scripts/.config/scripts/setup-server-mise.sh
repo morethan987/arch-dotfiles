@@ -16,12 +16,12 @@ export https_proxy=http://127.0.0.1:7890
 # export https_proxy=http://127.0.0.1:51847
 
 # config files
-git clone --branch headless https://github.com/morethan987/arch-dotfiles.git dotfiles
+git clone https://github.com/morethan987/arch-dotfiles.git dotfiles
 mkdir backup
 mv .bashrc .profile backup/ 2>/dev/null || true
 mkdir -p ~/.config ~/.local/bin ~/.local/share
 cd dotfiles
-stow bash vim helix
+./stow.sh gpu-server
 cd && source .bashrc
 
 # git config
