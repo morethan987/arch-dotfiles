@@ -4,14 +4,16 @@
 # ====== Zsh Color Setup ======
 autoload -U colors && colors
 
-# Dracula 调色板
-purple="%{$fg[magenta]%}"
 green="%{$fg[green]%}"
 cyan="%{$fg[cyan]%}"
 yellow="%{$fg[yellow]%}"
-pink="%{$fg_bold[magenta]%}"
 white="%{$fg[white]%}"
 reset_color="%{$reset_color%}"
+
+# Prompt colours: Dracula purple by default; a host-*/.config/host/zsh overlay may override these two
+prompt_main="%{$fg[magenta]%}"
+prompt_accent="%{$fg_bold[magenta]%}"
+[[ -r "$HOME/.config/host/zsh" ]] && source "$HOME/.config/host/zsh"
 
 # ====== Prompt ======
 export VIRTUAL_ENV_DISABLE_PROMPT=1
@@ -22,8 +24,8 @@ bottom_corner="╰─"
 
 VENV_PART='${VIRTUAL_ENV_PROMPT:+${green}(${VIRTUAL_ENV_PROMPT}) }'
 
-PROMPT="${purple}${top_corner} ${VENV_PART}${white}%n@%m ${yellow} ${white}%~${reset_color}"$'\n'
-PROMPT+="${purple}${bottom_corner}${pink}❯ ${reset_color}"
+PROMPT="${prompt_main}${top_corner} ${VENV_PART}${white}%n@%m ${yellow} ${white}%~${reset_color}"$'\n'
+PROMPT+="${prompt_main}${bottom_corner}${prompt_accent}❯ ${reset_color}"
 
 # ====== Basics ======
 HISTFILE=~/.zsh_history
