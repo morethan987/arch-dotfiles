@@ -1,2 +1,5 @@
 *.back
 *.log
+*.pid
+*.wants/
+helix/.config/helix/runtime
