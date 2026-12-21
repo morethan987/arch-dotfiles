@@ -1,78 +1,715 @@
 #!/bin/zsh
 
-# ── 配置区 ──────────────────────────────────────────
-local DISK_LABEL="morethan"
-local DISK_MOUNT="/run/media/morethan/morethan"
-local REPO="$DISK_MOUNT/restic-repo"
-local REST_PORT=18765
-local SERVER="a6000" # SSH 别名
-local REMOTE_PATH="/data/yitingting/github/SynKGR"
-local RESTIC_BIN="/data/yitingting/.local/bin/restic" # 服务器上 restic 的路径
-# ─────────────────────────────────────────────────────
+# 兼容两种用法：
+# 1. 作为 ~/.functions/bak 通过 Zsh autoload -Uz 加载后直接运行 `bak --help`
+# 2. 作为独立脚本直接运行 `./bak --help` 或放入 ~/.local/bin/bak
+#
+# 全程在子 Shell `( ... )` 中运行：
+# - 内部 exit 0/1 只会退出子 Shell，绝不会关闭当前终端
+# - 内部函数、变量、trap、setopt 不会污染当前交互式 Shell
 
-# 检查环境变量
-if [[ -z "$RESTIC_PASSWORD" ]]; then
-    echo "❌ 请先设置环境变量 RESTIC_PASSWORD，例如："
-    echo "   export RESTIC_PASSWORD='你的密码'"
-    return 1
-fi
+(
+    emulate -L zsh
+    unsetopt MONITOR BG_NICE
 
-echo "🔍 [1/5] 检查移动硬盘..."
-if ! mountpoint -q "$DISK_MOUNT"; then
-    udisksctl mount -b /dev/disk/by-label/$DISK_LABEL || {
-        echo "❌ 移动硬盘挂载失败"; return 1
+    # ── 配置区 ──────────────────────────────────────────
+    # 留空则开启全自动检测（优先识别已含 restic-repo 的硬盘，其次自动检测热插拔外接盘）；
+    # 如需彻底锁死只认特定硬盘，可填入对应的卷标或 UUID（通过 lsblk -f 查看）
+    DISK_LABEL=""
+    DISK_UUID=""
+
+    REST_PORT=18765
+    SERVER="kg" # SSH 别名
+    REMOTE_PATH="/root/autodl-tmp/repohub/SynKGR" # 远端待备份/还原目录
+    RESTIC_BIN="/root/.local/share/mise/installs/restic/latest/restic" # 服务器上 restic 的路径
+    UNMOUNT_TIMEOUT=300 # 自动卸载移动硬盘的最长等待秒数 (磁盘收尾写入慢时 umount 可能卡住一两分钟)
+    # ─────────────────────────────────────────────────────
+
+    if [[ "$REMOTE_PATH" != "/" ]]; then
+        REMOTE_PATH="${REMOTE_PATH%/}"
+    fi
+
+    PROG_NAME="${0:t}"
+    if [[ -z "$PROG_NAME" || "$PROG_NAME" == "zsh" || "$PROG_NAME" == "-zsh" ]]; then
+        PROG_NAME="${${(%):-%x}:t}"
+    fi
+
+    AUTO_UNMOUNT=1
+    DISK_DEV=""
+    DISK_MOUNT=""
+    REPO=""
+    REST_PID=""
+    MOUNT_PID=""
+    MNT_DIR=""
+    REST_LOG=""
+    MOUNT_LOG=""
+    UNMOUNT_PID=""
+    UNMOUNT_WATCH=""
+    UNMOUNT_LOG=""
+
+    show_help() {
+        local disk_mode="自动检测 (优先匹配 restic-repo)"
+        if [[ -n "$DISK_UUID" && -n "$DISK_LABEL" ]]; then
+            disk_mode="UUID=$DISK_UUID (备用 LABEL=$DISK_LABEL)"
+        elif [[ -n "$DISK_UUID" ]]; then
+            disk_mode="UUID=$DISK_UUID"
+        elif [[ -n "$DISK_LABEL" ]]; then
+            disk_mode="LABEL=$DISK_LABEL"
+        fi
+
+        cat <<EOF
+${PROG_NAME} — 远端实验室目录免中转备份 & 断点续传还原工具 (Restic + Rsync)
+
+用法:
+  ${PROG_NAME} [选项] [子命令] [参数]
+
+子命令 (不填默认执行 backup):
+  backup                  通过 SSH 反向隧道将远端目录直推备份到移动硬盘 (无本地中转，扁平目录树)
+  restore [ID|latest]     本地 FUSE 虚拟挂载指定快照，通过 rsync 块级断点续传推回远端
+                          (默认: latest，支持完整 ID / 8位短 ID / 唯一前缀，兼容新旧快照)
+  snapshots               列出移动硬盘仓库中的所有历史快照
+  prune [保留数量]        清理旧快照并回收中断残留碎片 (默认保留最近 7 个快照)
+  unlock                  清除因异常中断遗留的仓库锁定文件
+  help                    显示本帮助信息
+
+选项:
+  -h, --help              显示本帮助信息并退出
+  --no-unmount            执行结束后保持移动硬盘挂载状态，不自动弹出
+
+环境变量:
+  RESTIC_PASSWORD         (必需) Restic 仓库加密密码
+                          例: export RESTIC_PASSWORD='你的密码'
+
+当前配置:
+  远端目标:   ${SERVER}:${REMOTE_PATH}
+  硬盘识别:   ${disk_mode}
+  卸载超时:   ${UNMOUNT_TIMEOUT} 秒
+
+常用示例:
+  ${PROG_NAME}                         # 备份远端最新内容到本地移动硬盘
+  ${PROG_NAME} snapshots               # 查看历史快照列表与快照 ID
+  ${PROG_NAME} restore                 # 断点续传还原最新快照到远端
+  ${PROG_NAME} restore a1b2c3d4        # 还原指定快照 a1b2c3d4 到远端
+  ${PROG_NAME} prune 10                # 仅保留最近 10 个快照并释放空间
+  ${PROG_NAME} --no-unmount snapshots  # 查看快照且结束后不自动卸载硬盘
+EOF
     }
-fi
 
-echo "🚀 [2/5] 启动 rest-server（监听 :$REST_PORT）..."
-restic-rest-server \
-    --path "$REPO" \
-    --listen "127.0.0.1:$REST_PORT" \
-    --no-auth \
-    --append-only \
-    2>/tmp/rest-server.log &
-local REST_PID=$!
-sleep 2
+    require_cmds() {
+        local -a missing
+        local cmd
+        for cmd in "$@"; do
+            command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+        done
+        if (( ${#missing[@]} > 0 )); then
+            print -ru2 -- "❌ 缺少必要命令: ${(j:, :)missing}"
+            exit 1
+        fi
+    }
 
-if ! kill -0 $REST_PID 2>/dev/null; then
-    echo "❌ rest-server 启动失败，查看 /tmp/rest-server.log"
-    return 1
-fi
+    check_password() {
+        if [[ -z "${RESTIC_PASSWORD:-}" ]]; then
+            print -ru2 -- "❌ 请先设置环境变量 RESTIC_PASSWORD，例如："
+            print -ru2 -- "   export RESTIC_PASSWORD='你的密码'"
+            exit 1
+        fi
+    }
 
-echo "🔗 [3/5] 建立 SSH 反向隧道并触发远端备份..."
-ssh "$SERVER" \
-        -R "${REST_PORT}:127.0.0.1:${REST_PORT}" \
-        -o ServerAliveInterval=30 \
-        -o ServerAliveCountMax=6 \
-        "RESTIC_PASSWORD='${RESTIC_PASSWORD}' \
-         RESTIC_PROGRESS_FPS=0.1 \
-         $RESTIC_BIN \
-           -r rest:http://127.0.0.1:${REST_PORT}/ \
-           backup $REMOTE_PATH \
-           --exclude='**/__pycache__' \
-           --exclude='**/*.pyc' \
-           --exclude='**/.cache' \
-           --exclude='**/.tmp' \
-           --exclude='**/.venv' \
-           --exclude='**/.crush' \
-           --exclude='**/.local' \
-           --exclude='**/.git' \
-           --exclude='**/.zed_server' \
-           --exclude='**/wandb/debug*' \
-           --exclude='**/wandb/run-*/tmp' \
-           --verbose"
-local BACKUP_EXIT=$?
+    get_mountpoint() {
+        local dev="$1"
+        # 使用 -l (--list) 避免 -r (--raw) 把空格转义成 \x20
+        findmnt -lno TARGET --source "$dev" 2>/dev/null | head -n 1
+    }
 
-echo "🧹 [4/5] 关闭 rest-server..."
-kill $REST_PID 2>/dev/null
-wait $REST_PID 2>/dev/null
+    unmount_fuse() {
+        local dir="$1"
+        if command -v fusermount3 >/dev/null 2>&1; then
+            fusermount3 -u "$dir" 2>/dev/null && return 0
+        fi
+        if command -v fusermount >/dev/null 2>&1; then
+            fusermount -u "$dir" 2>/dev/null && return 0
+        fi
+        umount "$dir" 2>/dev/null
+    }
 
-echo "📊 [5/5] 收尾..."
-if [ $BACKUP_EXIT -eq 0 ]; then
-    restic -r "$REPO" snapshots --last
-    echo "🎉 备份成功！"
-else
-    echo "⚠️ 备份异常，退出码: $BACKUP_EXIT"
-fi
+    # 卸载移动硬盘。umount 要等文件系统收尾写入 (flush) 完成才返回，磁盘响应慢时可能卡住
+    # 一两分钟甚至更久，所以放到后台限时等待并打印进度，避免脚本在 EXIT trap 里静默挂死。
+    unmount_disk() {
+        local -a cmd
+        local -F elapsed=0
+        local pid rc
+        if command -v udisksctl >/dev/null 2>&1; then
+            cmd=(udisksctl unmount -b "$DISK_DEV")
+            UNMOUNT_WATCH="pgrep -f 'udisksctl unmount'"
+        else
+            cmd=(umount "$DISK_DEV")
+            UNMOUNT_WATCH="pgrep -x umount"
+        fi
+        echo "⏏️  正在卸载移动硬盘 ($DISK_DEV)..."
+        # 子进程忽略 INT：Ctrl-C 只结束本脚本的等待，卸载请求本身留给系统在后台继续完成；
+        # 它退出即表示卸载真正完成 (mount 表提前消失并不代表文件系统已关闭)。
+        # 输出写到刚创建即删除的临时文件：它若比脚本活得久，也不会拖住调用方的管道
+        UNMOUNT_LOG=$(mktemp "${TMPDIR:-/tmp}/bak-unmount.XXXXXX")
+        ( trap '' INT; exec "${cmd[@]}" ) >"$UNMOUNT_LOG" 2>&1 &
+        pid=$!
+        UNMOUNT_PID=$pid
+        while kill -0 "$pid" 2>/dev/null && (( elapsed < UNMOUNT_TIMEOUT )); do
+            sleep 0.25
+            (( elapsed += 0.25 ))
+            if kill -0 "$pid" 2>/dev/null && (( elapsed == 10 || ( elapsed > 10 && ( elapsed - 10 ) % 30 == 0 ) )); then
+                echo "   ⏳ 已等待 ${elapsed%.*}s 仍未完成：磁盘正在收尾写入，请勿拔出 (Ctrl-C 可停止等待，卸载会在后台继续)"
+            fi
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            rm -f -- "$UNMOUNT_LOG"
+            print -ru2 -- "⚠️  等待卸载已超过 ${UNMOUNT_TIMEOUT}s，脚本不再等待：卸载仍在后台进行，"
+            print -ru2 -- "   请等 ${UNMOUNT_WATCH} 无输出后再拔出硬盘 ($DISK_DEV)"
+            return 1
+        fi
+        UNMOUNT_PID=""
+        wait "$pid"
+        rc=$?
+        if (( rc == 0 )); then
+            echo "⏏️  已安全卸载移动硬盘 ($DISK_DEV)"
+        else
+            cat "$UNMOUNT_LOG" >&2 2>/dev/null
+            print -ru2 -- "⚠️  自动卸载失败，请确认无其他程序占用后手动卸载 ($DISK_DEV)"
+        fi
+        rm -f -- "$UNMOUNT_LOG"
+        return $rc
+    }
 
-udisksctl unmount -b /dev/disk/by-label/$DISK_LABEL
+    cleanup() {
+        # 只摘掉 EXIT trap 防止重入；INT/TERM 仍交给 on_signal，
+        # 这样在等待卸载时按 Ctrl-C 也能得到“卸载仍在后台进行”的提示
+        trap - EXIT
+        trap 'on_signal INT' INT
+        trap 'on_signal TERM' TERM
+
+        # 1. 卸载 FUSE 虚拟挂载点（无论是否 --no-unmount 都需要清理临时挂载）
+        if [[ -n "$MNT_DIR" ]]; then
+            if findmnt -lno TARGET --mountpoint "$MNT_DIR" >/dev/null 2>&1; then
+                echo "🧹 卸载 restic 虚拟挂载..."
+                unmount_fuse "$MNT_DIR"
+            fi
+            if [[ -n "$MOUNT_PID" ]] && kill -0 "$MOUNT_PID" 2>/dev/null; then
+                local i
+                for i in {1..30}; do
+                    kill -0 "$MOUNT_PID" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if kill -0 "$MOUNT_PID" 2>/dev/null; then
+                    kill "$MOUNT_PID" 2>/dev/null
+                    wait "$MOUNT_PID" 2>/dev/null
+                fi
+            fi
+            rmdir "$MNT_DIR" 2>/dev/null
+        fi
+
+        # 2. 关闭 rclone REST 服务
+        if [[ -n "$REST_PID" ]] && kill -0 "$REST_PID" 2>/dev/null; then
+            echo "🧹 关闭 rclone 服务..."
+            kill "$REST_PID" 2>/dev/null
+            wait "$REST_PID" 2>/dev/null
+        fi
+
+        # 3. 清理临时日志文件
+        [[ -n "$REST_LOG" && -f "$REST_LOG" ]] && rm -f -- "$REST_LOG"
+        [[ -n "$MOUNT_LOG" && -f "$MOUNT_LOG" ]] && rm -f -- "$MOUNT_LOG"
+
+        # 4. 安全卸载移动硬盘
+        if [[ "$AUTO_UNMOUNT" -eq 1 && -n "${DISK_DEV:-}" ]] && [[ -n "$(get_mountpoint "$DISK_DEV")" ]]; then
+            unmount_disk
+        fi
+    }
+
+    on_signal() {
+        local sig="$1"
+        trap - EXIT INT TERM
+        print -ru2 -- ""
+        print -ru2 -- "⚠️  收到中断信号 ($sig)，正在清理环境..."
+        if [[ -n "$UNMOUNT_PID" ]] && kill -0 "$UNMOUNT_PID" 2>/dev/null; then
+            # 已进入卸载步骤 (此前的清理都已完成)：卸载请求留给系统在后台继续，不重复触发
+            rm -f -- "$UNMOUNT_LOG"
+            print -ru2 -- "   移动硬盘的卸载仍在后台进行，请等 ${UNMOUNT_WATCH} 无输出后再拔出 ($DISK_DEV)"
+        else
+            cleanup
+        fi
+        if [[ "$sig" == "TERM" ]]; then
+            exit 143
+        else
+            exit 130
+        fi
+    }
+
+    mount_disk() {
+        DISK_DEV=""
+        DISK_MOUNT=""
+
+        # 1. 显式指定了 UUID / LABEL 时严格锁定，找不到则直接报错退出
+        if [[ -n "${DISK_UUID:-}" ]]; then
+            if [[ -e "/dev/disk/by-uuid/$DISK_UUID" ]]; then
+                DISK_DEV=$(readlink -f "/dev/disk/by-uuid/$DISK_UUID")
+            else
+                print -ru2 -- "❌ 未找到指定 UUID 的移动硬盘: $DISK_UUID"
+                print -ru2 -- "   请确认硬盘已插好，或通过 lsblk -f 核对配置区 DISK_UUID。"
+                exit 1
+            fi
+        elif [[ -n "${DISK_LABEL:-}" ]]; then
+            if [[ -e "/dev/disk/by-label/$DISK_LABEL" ]]; then
+                DISK_DEV=$(readlink -f "/dev/disk/by-label/$DISK_LABEL")
+            else
+                local dev lbl
+                while IFS= read -r dev; do
+                    lbl=$(lsblk -dno LABEL "$dev" 2>/dev/null)
+                    if [[ "$lbl" == "$DISK_LABEL" ]]; then
+                        DISK_DEV=$(readlink -f "$dev")
+                        break
+                    fi
+                done < <(lsblk -rnpo PATH)
+            fi
+            if [[ -z "$DISK_DEV" ]]; then
+                print -ru2 -- "❌ 未找到指定卷标的移动硬盘: $DISK_LABEL"
+                print -ru2 -- "   请确认硬盘已插好，或通过 lsblk -f 核对配置区 DISK_LABEL。"
+                exit 1
+            fi
+        fi
+
+        # 2. 自动检测：先在“已挂载”的分区/加密卷中寻找现成的 restic-repo
+        if [[ -z "$DISK_DEV" ]]; then
+            local dev hotplug devtype mnt
+            while read -r dev hotplug devtype; do
+                case "$devtype" in
+                    part|disk|crypt|lvm) ;;
+                    *) continue ;;
+                esac
+                mnt=$(get_mountpoint "$dev")
+                [[ -n "$mnt" ]] || continue
+                case "$mnt" in
+                    /|/home|/boot|/boot/*|/usr|/var|/tmp|/opt|/etc) continue ;;
+                esac
+                if [[ -f "$mnt/restic-repo/config" ]]; then
+                    DISK_DEV=$(readlink -f "$dev")
+                    DISK_MOUNT="$mnt"
+                    echo "✅ 自动识别到已挂载的备份盘: $DISK_DEV ($DISK_MOUNT)"
+                    break
+                fi
+            done < <(lsblk -rnpo PATH,HOTPLUG,TYPE)
+        fi
+
+        # 3. 自动检测：扫描未挂载/热插拔外接存储设备 (HOTPLUG=1)
+        if [[ -z "$DISK_DEV" ]]; then
+            typeset -a candidates
+            local has_luks=0
+            local dev hotplug devtype fstype
+            while read -r dev hotplug devtype; do
+                [[ "$hotplug" == "1" ]] || continue
+                case "$devtype" in
+                    part|disk|crypt) ;;
+                    *) continue ;;
+                esac
+                fstype=$(lsblk -dno FSTYPE "$dev" 2>/dev/null)
+                [[ -z "$fstype" ]] && continue
+                if [[ "$fstype" == "crypto_LUKS" ]]; then
+                    has_luks=1
+                    continue
+                fi
+                case "$fstype" in
+                    swap|iso9660|squashfs|LVM2_member|linux_raid_member|BitLocker) continue ;;
+                esac
+                candidates+=("$dev")
+            done < <(lsblk -rnpo PATH,HOTPLUG,TYPE)
+
+            if (( ${#candidates[@]} == 0 )); then
+                print -ru2 -- "❌ 未检测到任何可用的外接移动硬盘，请确认已插好"
+                if (( has_luks )); then
+                    print -ru2 -- "   提示：检测到 LUKS 加密分区，请先在文件管理器或通过 udisksctl unlock 解锁后再运行"
+                fi
+                exit 1
+            elif (( ${#candidates[@]} == 1 )); then
+                DISK_DEV=$(readlink -f "${candidates[1]}")
+                local lbl sz
+                lbl=$(lsblk -dno LABEL "$DISK_DEV" 2>/dev/null)
+                sz=$(lsblk -dno SIZE "$DISK_DEV" 2>/dev/null)
+                echo "✅ 自动检测到唯一外接硬盘: $DISK_DEV (卷标: ${lbl:-无}, 容量: $sz)"
+            else
+                echo "🔎 检测到多个外接存储设备，请选择要使用的备份盘："
+                local i
+                for ((i = 1; i <= ${#candidates[@]}; i++)); do
+                    local d="${candidates[$i]}"
+                    local lbl sz fs mp
+                    lbl=$(lsblk -dno LABEL "$d" 2>/dev/null)
+                    sz=$(lsblk -dno SIZE "$d" 2>/dev/null)
+                    fs=$(lsblk -dno FSTYPE "$d" 2>/dev/null)
+                    mp=$(get_mountpoint "$d")
+                    echo "  [$i] $d  卷标:${lbl:-无}  容量:$sz  格式:$fs  ${mp:+(已挂载: $mp)}"
+                done
+                local choice
+                read -r "choice?👉 请输入序号 [1-${#candidates[@]}]: "
+                if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#candidates[@]} )); then
+                    DISK_DEV=$(readlink -f "${candidates[$choice]}")
+                else
+                    print -ru2 -- "❌ 无效选择，已退出"
+                    exit 1
+                fi
+            fi
+        fi
+
+        # 4. 如未挂载则挂载
+        if [[ -z "$DISK_MOUNT" ]]; then
+            DISK_MOUNT=$(get_mountpoint "$DISK_DEV")
+        fi
+        if [[ -z "$DISK_MOUNT" ]]; then
+            if ! command -v udisksctl >/dev/null 2>&1; then
+                print -ru2 -- "❌ 硬盘 $DISK_DEV 尚未挂载且未安装 udisksctl，请先手动挂载后重试"
+                exit 1
+            fi
+            udisksctl mount -b "$DISK_DEV" || {
+                print -ru2 -- "❌ 移动硬盘挂载失败: $DISK_DEV"
+                exit 1
+            }
+            DISK_MOUNT=$(get_mountpoint "$DISK_DEV")
+            if [[ -z "$DISK_MOUNT" || ! -d "$DISK_MOUNT" ]]; then
+                print -ru2 -- "❌ 已挂载 $DISK_DEV，但无法确认其挂载目录，已安全中止"
+                exit 1
+            fi
+        fi
+
+        REPO="$DISK_MOUNT/restic-repo"
+
+        # 5. 安全防呆：新盘首次使用前确认初始化
+        if [[ ! -f "$REPO/config" ]]; then
+            echo "⚠️  盘 [$DISK_DEV -> $DISK_MOUNT] 中尚未发现 restic-repo 仓库。"
+            local confirm
+            read -r "confirm?是否确认在该硬盘初始化新的备份仓库 ($REPO)？[y/N]: "
+            if [[ "$confirm" != [yY] ]]; then
+                echo "已取消操作。"
+                exit 1
+            fi
+            restic -r "$REPO" init || {
+                print -ru2 -- "❌ restic 仓库初始化失败"
+                exit 1
+            }
+        fi
+    }
+
+    wait_for_port() {
+        local host="$1"
+        local port="$2"
+        local pid="$3"
+
+        if zmodload zsh/net/tcp 2>/dev/null; then
+            local i
+            for i in {1..50}; do
+                kill -0 "$pid" 2>/dev/null || return 1
+                if ztcp "$host" "$port" 2>/dev/null; then
+                    ztcp -c "$REPLY" 2>/dev/null
+                    return 0
+                fi
+                sleep 0.1
+            done
+            return 1
+        else
+            sleep 1
+            kill -0 "$pid" 2>/dev/null
+        fi
+    }
+
+    cmd_backup() {
+        check_password
+        require_cmds restic rclone ssh lsblk findmnt
+
+        echo "🔍 [1/5] 检查移动硬盘..."
+        mount_disk
+        echo "📁 仓库路径: $REPO"
+
+        REST_LOG=$(mktemp "${TMPDIR:-/tmp}/rest-server.XXXXXX")
+        echo "🚀 [2/5] 启动 rclone serve restic (监听 :$REST_PORT)..."
+        rclone serve restic "$REPO" \
+            --addr "127.0.0.1:$REST_PORT" \
+            --append-only \
+            >"$REST_LOG" 2>&1 &
+        REST_PID=$!
+
+        if ! wait_for_port "127.0.0.1" "$REST_PORT" "$REST_PID"; then
+            print -ru2 -- "❌ rclone serve restic 启动失败或端口 :$REST_PORT 未就绪，日志如下："
+            tail -n 20 "$REST_LOG" >&2
+            exit 1
+        fi
+
+        echo "🔗 [3/5] 建立 SSH 反向隧道并触发远端直推备份 (扁平目录树，无本地中转)..."
+        ssh "$SERVER" \
+            -R "${REST_PORT}:127.0.0.1:${REST_PORT}" \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=6 \
+            -o ExitOnForwardFailure=yes \
+            -o Compression=no \
+            -c aes128-gcm@openssh.com \
+            'bash -s' <<EOF
+export RESTIC_PASSWORD=${(q)RESTIC_PASSWORD}
+export RESTIC_PROGRESS_FPS=0.1
+RPATH=${(q)REMOTE_PATH}
+cd "\$RPATH" || {
+    echo "❌ 远端目录不存在或无法进入: \$RPATH" >&2
+    exit 1
+}
+exec ${(q)RESTIC_BIN} \
+    -r "rest:http://127.0.0.1:${REST_PORT}/" \
+    backup . \
+    --exclude='**/__pycache__' \
+    --exclude='**/*.pyc' \
+    --exclude='**/.cache' \
+    --exclude='**/.tmp' \
+    --exclude='**/.venv' \
+    --exclude='**/.crush' \
+    --exclude='**/.local' \
+    --exclude='**/.zed_server' \
+    --exclude='**/.rsync-partial' \
+    --exclude='**/wandb/debug*' \
+    --exclude='**/wandb/run-*/tmp' \
+    --exclude="\$RPATH/models" \
+    --exclude="\$RPATH/LLM_Discriminator/data" \
+    --exclude="\$RPATH/kg-bert/data" \
+    --exclude="\$RPATH/MCTS/logs" \
+    --exclude="\$RPATH/MCTS/output/**/checkpoints" \
+    --exclude="\$RPATH/loss_restraint_KGE_model/output/**/*.pth" \
+    --exclude="!\$RPATH/loss_restraint_KGE_model/output/final_dual/codex_qwen_s41504/*.pth" \
+    --exclude="!\$RPATH/loss_restraint_KGE_model/output/dual_diraware/fb_l2_cf5_ew20_both/*.pth" \
+    --exclude="!\$RPATH/loss_restraint_KGE_model/output/dual_diraware/pk_cf5_ew20_both/*.pth" \
+    --verbose </dev/null
+EOF
+        local BACKUP_EXIT=$?
+
+        echo "🧹 [4/5] 停止 rclone 服务..."
+        kill "$REST_PID" 2>/dev/null
+        wait "$REST_PID" 2>/dev/null
+        REST_PID=""
+
+        echo "📊 [5/5] 收尾..."
+        if [[ $BACKUP_EXIT -eq 0 || $BACKUP_EXIT -eq 3 ]]; then
+            restic -r "$REPO" snapshots --latest 3
+            if [[ $BACKUP_EXIT -eq 0 ]]; then
+                echo "🎉 备份成功！"
+            else
+                echo "⚠️  备份已生成快照，但部分源文件读取失败（退出码: 3）"
+            fi
+        else
+            print -ru2 -- "❌ 备份异常（如果中途断网，已写入索引的数据块不会重传），退出码: $BACKUP_EXIT"
+            if [[ $BACKUP_EXIT -eq 255 ]]; then
+                print -ru2 -- "   提示：SSH 连接失败或远端端口 :$REST_PORT 转发被占用（可检查远端是否有残留 ssh 进程）。"
+            fi
+            if [[ -s "$REST_LOG" ]]; then
+                print -ru2 -- "   rclone 服务最近日志："
+                tail -n 10 "$REST_LOG" >&2
+            fi
+            exit $BACKUP_EXIT
+        fi
+    }
+
+    cmd_restore() {
+        local SNAP_ID="${1:-latest}"
+        if [[ "$SNAP_ID" == */* ]]; then
+            print -ru2 -- "❌ 无效的快照 ID: $SNAP_ID"
+            exit 1
+        fi
+
+        check_password
+        require_cmds restic rsync ssh lsblk findmnt
+        if ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1 && ! command -v umount >/dev/null 2>&1; then
+            print -ru2 -- "❌ 缺少 fusermount3 / fusermount / umount 命令，无法安全卸载虚拟挂载"
+            exit 1
+        fi
+
+        echo "🔍 [1/3] 检查移动硬盘..."
+        mount_disk
+
+        MNT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/restic-mnt.XXXXXX")
+        MOUNT_LOG=$(mktemp "${TMPDIR:-/tmp}/restic-mount.XXXXXX")
+        echo "📂 [2/3] 虚拟挂载仓库到 $MNT_DIR (零硬盘占用)..."
+        restic -r "$REPO" mount "$MNT_DIR" >"$MOUNT_LOG" 2>&1 &
+        MOUNT_PID=$!
+
+        local i
+        for i in {1..60}; do
+            if [[ -d "$MNT_DIR/snapshots" ]]; then
+                break
+            fi
+            if ! kill -0 "$MOUNT_PID" 2>/dev/null; then
+                print -ru2 -- "❌ restic mount 启动失败，日志如下："
+                tail -n 20 "$MOUNT_LOG" >&2
+                exit 1
+            fi
+            sleep 0.5
+        done
+
+        if [[ ! -d "$MNT_DIR/snapshots" ]]; then
+            print -ru2 -- "❌ 等待 restic mount 就绪超时，日志如下："
+            tail -n 20 "$MOUNT_LOG" >&2
+            exit 1
+        fi
+
+        local SNAP_ROOT=""
+        if [[ "$SNAP_ID" == "latest" ]]; then
+            SNAP_ROOT="$MNT_DIR/snapshots/latest"
+        elif [[ -d "$MNT_DIR/ids/$SNAP_ID" ]]; then
+            SNAP_ROOT="$MNT_DIR/ids/$SNAP_ID"
+        elif [[ -d "$MNT_DIR/ids/${SNAP_ID:0:8}" ]]; then
+            SNAP_ROOT="$MNT_DIR/ids/${SNAP_ID:0:8}"
+        elif [[ -d "$MNT_DIR/snapshots/$SNAP_ID" ]]; then
+            SNAP_ROOT="$MNT_DIR/snapshots/$SNAP_ID"
+        elif [[ -d "$MNT_DIR/ids" ]]; then
+            local -a id_matches
+            id_matches=("$MNT_DIR/ids/${SNAP_ID}"*(N/))
+            if (( ${#id_matches[@]} == 1 )); then
+                SNAP_ROOT="${id_matches[1]}"
+            fi
+        fi
+
+        if [[ -z "$SNAP_ROOT" || ! -d "$SNAP_ROOT" ]]; then
+            print -ru2 -- "❌ 未找到快照: $SNAP_ID"
+            print -ru2 -- "   请先运行 ${PROG_NAME} snapshots 查看可用的快照 ID"
+            exit 1
+        fi
+
+        local REL_REMOTE="${REMOTE_PATH#/}"
+        local BASE_REMOTE="${REMOTE_PATH:t}"
+        local SRC_SUBPATH=""
+
+        if [[ -n "$REL_REMOTE" && -d "$SNAP_ROOT/$REL_REMOTE" ]]; then
+            # 兼容旧快照：绝对路径备份时保留了完整目录层级
+            SRC_SUBPATH="$SNAP_ROOT/$REL_REMOTE"
+        else
+            local -a top_entries
+            top_entries=("$SNAP_ROOT"/*(ND))
+            if (( ${#top_entries[@]} == 1 )) && [[ -n "$BASE_REMOTE" && -d "$SNAP_ROOT/$BASE_REMOTE" ]]; then
+                # 兼容从上层目录相对路径备份的快照
+                SRC_SUBPATH="$SNAP_ROOT/$BASE_REMOTE"
+            else
+                # 新快照：使用 backup . 扁平化备份，文件直接位于快照根目录
+                SRC_SUBPATH="$SNAP_ROOT"
+            fi
+        fi
+
+        echo "⬆️ [3/3] 通过 rsync 块级断点续传还原到 ${SERVER}:${REMOTE_PATH}..."
+        ssh "$SERVER" -o ServerAliveInterval=30 -o ServerAliveCountMax=6 "mkdir -p ${(q)REMOTE_PATH}" || {
+            print -ru2 -- "❌ 无法在远端创建目标目录: $REMOTE_PATH"
+            exit 1
+        }
+
+        rsync -avh \
+            --partial-dir=.rsync-partial \
+            --info=progress2 \
+            --compress \
+            --skip-compress=pt/pth/safetensors/bin/ckpt/onnx/gz/zst/zip/tar/7z/xz \
+            -e "ssh -T -c aes128-gcm@openssh.com -o Compression=no -o ServerAliveInterval=30 -o ServerAliveCountMax=6" \
+            "${SRC_SUBPATH}/" "${SERVER}:${REMOTE_PATH}/"
+        local RSYNC_EXIT=$?
+
+        if [[ $RSYNC_EXIT -eq 0 ]]; then
+            echo "🎉 还原完成！"
+        else
+            print -ru2 -- "❌ 还原中断（退出码: $RSYNC_EXIT），再次执行同一命令即可块级断点续传！"
+            exit $RSYNC_EXIT
+        fi
+    }
+
+    cmd_snapshots() {
+        check_password
+        require_cmds restic lsblk findmnt
+        mount_disk
+        restic -r "$REPO" snapshots
+    }
+
+    cmd_prune() {
+        local KEEP_LAST="${1:-7}"
+        if [[ ! "$KEEP_LAST" =~ ^[0-9]+$ ]] || (( KEEP_LAST < 1 )); then
+            print -ru2 -- "❌ 保留数量必须是大于 0 的整数，收到: $KEEP_LAST"
+            exit 1
+        fi
+        check_password
+        require_cmds restic lsblk findmnt
+        mount_disk
+        echo "🧹 清理旧快照（保留最近 $KEEP_LAST 个）并回收中断残留碎片..."
+        restic -r "$REPO" forget --keep-last "$KEEP_LAST" --prune
+    }
+
+    cmd_unlock() {
+        check_password
+        require_cmds restic lsblk findmnt
+        mount_disk
+        echo "🔓 清理仓库残留锁定..."
+        restic -r "$REPO" unlock
+    }
+
+    # ── 参数解析 ──────────────────────────────────────────
+    typeset -a POS_ARGS
+    POS_ARGS=()
+
+    while (( $# > 0 )); do
+        case "$1" in
+            -h|--help)
+                show_help
+                exit 0
+                ;;
+            --no-unmount)
+                AUTO_UNMOUNT=0
+                shift
+                ;;
+            --)
+                shift
+                POS_ARGS+=("$@")
+                break
+                ;;
+            -*)
+                print -ru2 -- "❌ 未知选项: $1"
+                print -ru2 -- "   运行 ${PROG_NAME} --help 查看用法。"
+                exit 1
+                ;;
+            *)
+                POS_ARGS+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    CMD="${POS_ARGS[1]:-backup}"
+    ARG2="${POS_ARGS[2]:-}"
+
+    if [[ "$CMD" == "help" ]]; then
+        show_help
+        exit 0
+    fi
+
+    case "$CMD" in
+        backup|snapshots|unlock)
+            if (( ${#POS_ARGS[@]} > 1 )); then
+                print -ru2 -- "❌ 子命令 '$CMD' 不接受多余参数: ${POS_ARGS[2,-1]}"
+                exit 1
+            fi
+            ;;
+        restore|prune)
+            if (( ${#POS_ARGS[@]} > 2 )); then
+                print -ru2 -- "❌ 子命令 '$CMD' 最多接受 1 个参数，收到多余参数: ${POS_ARGS[3,-1]}"
+                exit 1
+            fi
+            ;;
+        *)
+            print -ru2 -- "❌ 未知子命令: $CMD"
+            print -ru2 -- "   运行 ${PROG_NAME} --help 查看用法。"
+            exit 1
+            ;;
+    esac
+
+    # 确认进入实际操作后再注册清理钩子与信号处理
+    trap cleanup EXIT
+    trap 'on_signal INT' INT
+    trap 'on_signal TERM' TERM
+
+    case "$CMD" in
+        backup)    cmd_backup ;;
+        restore)   cmd_restore "${ARG2:-latest}" ;;
+        snapshots) cmd_snapshots ;;
+        prune)     cmd_prune "${ARG2:-7}" ;;
+        unlock)    cmd_unlock ;;
+    esac
+)
