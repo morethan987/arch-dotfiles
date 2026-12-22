@@ -1,0 +1,2 @@
+# Port of the local proxy (SSH reverse tunnel) on this machine; used by the prx function
+export PROXY_SERVER="127.0.0.1:51847"

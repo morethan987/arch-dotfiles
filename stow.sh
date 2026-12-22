@@ -15,7 +15,8 @@ case ${1:?usage: stow.sh <laptop|headlessarch|gpu-server>} in
     pkgs=(zsh clish helix mise pueue scripts srp systemd vpn host-headlessarch)
     enable=(cauth.service pueued.service);;
   gpu-server)
-    pkgs=(bash vim helix)
+    # host-gpu-server carries the whole mise config: this server shares no tools with the others
+    pkgs=(bash git helix pueue vim host-gpu-server)
     enable=();;
   *) echo "unknown profile: $1" >&2; exit 1;;
 esac
