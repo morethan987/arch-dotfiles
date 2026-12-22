@@ -1,5 +1,5 @@
 prx() {
-    local proxy_server="127.0.0.1:7890"
+    local proxy_server="${PROXY_SERVER:-127.0.0.1:7890}"
 
     case "${1:-help}" in
         on)

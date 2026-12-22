@@ -115,6 +115,12 @@ if [ -f "$ENVS_FILE" ]; then
     source "$ENVS_FILE"
 fi
 
+# host-specific settings (from a host-* stow package)
+HOST_BASH_FILE="$HOME/.config/host/bash"
+if [ -f "$HOST_BASH_FILE" ]; then
+    source "$HOST_BASH_FILE"
+fi
+
 # functions
 FUNCTIONS_DIR="$HOME/.functions"
 if [[ -d "$FUNCTIONS_DIR" ]]; then
