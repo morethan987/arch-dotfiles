@@ -1,100 +1,115 @@
 #!/bin/bash
+# usage: setup-server-mise.sh <ssh-host-alias>
+#
+# Run it on the local machine, for an alias from ~/.ssh/config that logs in as root. It
+#   1. installs the local ssh key on the server (ssh-copy-id asks for the password once),
+#   2. starts the srp reverse proxy, the server reaches the internet through it,
+#   3. uploads itself and runs the server part below over ssh.
+# Everything up to `mise install` runs unattended; the GitHub key step at the end prompts.
+set -euo pipefail
 
-## run srp before running this
+server_part() {
+    local proxy=http://127.0.0.1:$1
+    export DEBIAN_FRONTEND=noninteractive
 
-cd
-# update and upgrade
-apt update && apt upgrade
+    cd
+    # update and upgrade
+    apt update && apt upgrade -y
 
-# basic software
-apt -y --no-upgrade install tree stow less rsync netcat-openbsd
+    # basic software
+    apt -y --no-upgrade install tree stow less rsync netcat-openbsd git curl
 
-# proxy
-export http_proxy=http://127.0.0.1:7890
-export https_proxy=http://127.0.0.1:7890
-# export http_proxy=http://127.0.0.1:51847
-# export https_proxy=http://127.0.0.1:51847
+    # proxy: the reverse tunnel opened by srp may still be coming up
+    export http_proxy=$proxy https_proxy=$proxy
+    local tries=0
+    until curl -fsS --max-time 5 -o /dev/null https://github.com; do
+        ((++tries < 30)) || { echo "proxy $proxy is not reachable: is the srp tunnel up?" >&2; return 1; }
+        sleep 1
+    done
 
-# config files
-git clone https://github.com/morethan987/arch-dotfiles.git dotfiles
-mkdir backup
-mv .bashrc .profile backup/ 2>/dev/null || true
-mkdir -p ~/.config ~/.local/bin ~/.local/share
-cd dotfiles
-./stow.sh gpu-server
-cd && source .bashrc
+    # config files
+    [[ -d dotfiles ]] || git clone https://github.com/morethan987/arch-dotfiles.git dotfiles
+    mkdir -p backup
+    mv -n .bashrc .profile backup/ 2>/dev/null || true
+    mkdir -p ~/.config ~/.local/bin ~/.local/share
+    (cd dotfiles && ./stow.sh gpu-server)
 
-# git config
-git config --global user.email "2404385626@qq.com"
-git config --global user.name "morethan987"
+    # git config
+    git config --global user.email "2404385626@qq.com"
+    git config --global user.name "morethan987"
 
-# install mise
-curl -fsSL https://mise.run | sh
-cd && source .bashrc
+    # install mise. It lands in ~/.local/bin, which only ~/.profile adds to PATH, and only
+    # at login: this session started before the directory existed, so add it here as well
+    export PATH="$HOME/.local/bin:$PATH"
+    curl -fsSL https://mise.run | sh
 
-# install uv and LSPs
-mise use -g uv@latest
-mise use -g ty@latest
-mise use -g ruff@latest
+    # install all; GitHub is slow through the tunnel, the default timeout is 30s
+    MISE_HTTP_TIMEOUT=600 mise install
 
-# install just
-mise use -g just@latest
+    # github ssh
+    # gh auth login
 
-# install helix
-mise use -g helix@latest
-hx --version
-
-# github cli
-mise use -g gh@latest
-gh --version
-# gh auth login
-
-# or generate ssh key by yourself
-mkdir -p ~/.ssh
-chmod 700 ~/.ssh
-ssh-keygen -t rsa -b 4096 -C "2404385626@qq.com" -f ~/.ssh/github -N ""
-eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/github
-cat >> ~/.ssh/config <<'EOF'
+    # or generate ssh key by yourself
+    mkdir -p ~/.ssh
+    chmod 700 ~/.ssh
+    ssh-keygen -t rsa -b 4096 -C "2404385626@qq.com" -f ~/.ssh/github -N ""
+    eval "$(ssh-agent -s)"
+    ssh-add ~/.ssh/github
+    cat >> ~/.ssh/config <<'EOF'
 Host github.com
     HostName github.com
     User git
     IdentityFile ~/.ssh/github
 EOF
-cat ~/.ssh/github.pub
+    cat ~/.ssh/github.pub
 
-echo -e "\033[31m"
-echo "============================================================"
-echo "  [ MANUAL ACTION REQUIRED ]"
-echo "  Copy the public key above and add it to GitHub:"
-echo "  https://github.com/settings/ssh/new"
-echo "  Title: any name you like"
-echo "  Key: paste the entire ssh-rsa ... line shown above"
-echo "  After uploading, press Enter to continue."
-echo "============================================================"
-echo -e "\033[0m"
+    echo -e "\033[31m"
+    echo "============================================================"
+    echo "  [ MANUAL ACTION REQUIRED ]"
+    echo "  Copy the public key above and add it to GitHub:"
+    echo "  https://github.com/settings/ssh/new"
+    echo "  Title: any name you like"
+    echo "  Key: paste the entire ssh-rsa ... line shown above"
+    echo "  After uploading, press Enter to continue."
+    echo "============================================================"
+    echo -e "\033[0m"
 
-read -r -p "Press Enter after uploading the key to GitHub..."
+    read -r -p "Press Enter after uploading the key to GitHub..." || true
 
-ssh -T git@github.com
+    # exits 1 even when authenticated
+    ssh -T git@github.com || true
 
-cd
-# install pueue
-curl -fsSL https://github.com/Nukesor/pueue/releases/latest/download/pueue-x86_64-unknown-linux-musl -o .local/bin/pueue
-chmod +x .local/bin/pueue
-curl -fsSL https://github.com/Nukesor/pueue/releases/latest/download/pueued-x86_64-unknown-linux-musl -o .local/bin/pueued
-chmod +x .local/bin/pueued
+    # fix /etc/environment not loaded
+    # usually caused by docker container
+    echo "set -a; [ -f /etc/environment ] && . /etc/environment; set +a" > /etc/profile.d/load_env.sh
+}
 
-# install zoxide, fzf
-mise use -g zoxide@latest
-mise use -g fzf@latest
+local_part() {
+    local host=$1 port
+    local remote=/tmp/setup-server-mise.sh
 
-# restic, backup tool
-mise use -g restic@latest
+    # 1. key login
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$host" true 2>/dev/null; then
+        ssh-copy-id -o StrictHostKeyChecking=accept-new "$host"
+        ssh -o BatchMode=yes "$host" true 2>/dev/null \
+            || { echo "key login to $host still fails after ssh-copy-id" >&2; return 1; }
+    fi
 
-mise use herdr@latest
-mise use -g oh-my-pi@latest
+    # 2. reverse proxy (srp refuses to start an alias that is already running)
+    if ! srp status "$host" 2>/dev/null | grep -q '"Status":"running"'; then
+        srp start "$host"
+    fi
+    port=$(srp status "$host" | sed -n 's/.*"RemotePort":\([0-9]\+\).*/\1/p')
+    [[ $port =~ [1-9] ]] || { echo "srp: no remote port for $host" >&2; return 1; }
+    echo "reverse proxy on $host: 127.0.0.1:$port"
 
-# fix /etc/environment not loaded
-# usually caused by docker container
-sudo sh -c 'echo "set -a; [ -f /etc/environment ] && . /etc/environment; set +a" > /etc/profile.d/load_env.sh'
+    # 3. run the server part there, with a terminal for the prompts at the end
+    ssh "$host" "cat > $remote" < "$0"
+    ssh -t "$host" "bash $remote --remote $port"
+}
+
+case "${1:-}" in
+    --remote) server_part "${2:?}" ;;    # internal: run on the server by local_part
+    -h|--help|'') echo "usage: $(basename "$0") <ssh-host-alias>   (root on an Ubuntu GPU server)" >&2; exit 1 ;;
+    *) local_part "$1" ;;
+esac
