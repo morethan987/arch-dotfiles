@@ -5,12 +5,9 @@
   ssh_options = ["ServerAliveInterval=60", "ExitOnForwardFailure=yes"]
 
 [servers]
-  [servers.kg]
-    remote_port = 7890
-    local_port = 0
-  [servers.wn-a100]
+  [servers.5090]
     remote_port = 51847
     local_port = 0
-  [servers.cs336]
+  [servers.wn-a100]
     remote_port = 51847
     local_port = 0
