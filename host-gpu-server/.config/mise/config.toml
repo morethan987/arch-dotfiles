@@ -1,5 +1,6 @@
 [tools]
 fzf = "latest"
+gh = "latest"
 helix = "latest"
 herdr = "latest"
 just = "latest"
@@ -11,8 +12,3 @@ uv = "latest"
 zig = "latest"
 zls = "latest"
 zoxide = "latest"
-
-[tasks.prime-install]
-description = "Install or update Prime Agent"
-env = { PRIME_AGENT_VERSION = "0.10.5" }
-run = "curl -fsSL https://app.primeintellect.ai/prime-agent/install.sh | sh"
