@@ -5,9 +5,13 @@ local MORE_FILE="$HOME/.config/vpn/more_config.yaml"
 local TEMP_FILE="/tmp/vpn_config_temp.yaml"
 local BACKUP_FILE="/tmp/vpn_config_backup.yaml"
 
-# 检查 yq 是否可用
-if ! command -v yq &> /dev/null; then
-    echo "错误：找不到 yq 命令，请先安装: sudo pacman -S go-yq"
+# 检查 mihomo 及内置 yq 子命令是否可用
+if ! command -v mihomo &> /dev/null; then
+    echo "错误：找不到 mihomo 命令"
+    return 1
+fi
+if ! mihomo yq --version &> /dev/null; then
+    echo "错误：当前 mihomo 不支持 yq 子命令，请升级 mihomo"
     return 1
 fi
 
@@ -30,126 +34,89 @@ else
         echo "✗ 创建临时文件失败"
         return 1
     fi
-    
-    echo "[3] 获取自定义配置中的所有顶级字段..."
-    # 获取 more_config.yaml 中的所有顶级键
-    local all_keys=$(yq eval 'keys | .[]' "$MORE_FILE" 2>&1)
-    if [[ $? -ne 0 ]]; then
-        echo "✗ 读取自定义配置字段失败: $all_keys"
+
+    echo "[3] 校验并读取自定义配置..."
+    local check_result
+    if ! check_result=$(mihomo yq eval -e 'kind == "map" or tag == "!!null"' "$MORE_FILE" 2>&1); then
+        echo "✗ 自定义配置必须是 YAML 映射或为空: $check_result"
+        sudo rm -f "$TEMP_FILE"
         return 1
     fi
-    
+
+    local all_keys
+    if ! all_keys=$(mihomo yq eval '(. // {}) | keys | .[]' "$MORE_FILE" 2>&1); then
+        echo "✗ 读取自定义配置字段失败: $all_keys"
+        sudo rm -f "$TEMP_FILE"
+        return 1
+    fi
+
     if [[ -z "$all_keys" ]]; then
         echo "   - 自定义配置为空，跳过合并"
     else
-        echo "   找到字段: $(echo $all_keys | tr '\n' ' ')"
-        
-        echo "[4] 合并配置..."
-        while IFS= read -r field; do
-            [[ -z "$field" ]] && continue
-            echo "   处理字段：$field"
-            
-            # 检查主配置中是否存在该字段
-            local has_in_config=$(sudo yq eval "has(\"$field\")" "$TEMP_FILE" 2>&1)
-            if [[ $? -ne 0 ]]; then
-                echo "   ✗ 检查字段失败: $has_in_config"
-                continue
-            fi
-            
-            # 判断字段值的类型
-            local field_type=$(yq eval ".$field | type" "$MORE_FILE" 2>&1)
-            if [[ $? -ne 0 ]]; then
-                echo "   ✗ 获取字段类型失败: $field_type"
-                continue
-            fi
-            
-            if [[ "$has_in_config" == "true" ]]; then
-                # 字段已存在
-                if [[ "$field_type" == "!!seq" ]]; then
-                    # 数组类型：将 more_config 的内容追加到开头
-                    echo "   - 数组字段，追加到开头"
-                    local merge_result=$(sudo yq eval-all \
-                        "select(fileIndex==0).$field = select(fileIndex==1).$field + select(fileIndex==0).$field | select(fileIndex==0)" \
-                        "$TEMP_FILE" "$MORE_FILE" -i 2>&1)
-                    if [[ $? -ne 0 ]]; then
-                        echo "   ✗ 合并数组失败: $merge_result"
-                        continue
-                    fi
-                elif [[ "$field_type" == "!!map" ]]; then
-                    # 对象类型：递归合并（more_config 的值优先）
-                    echo "   - 对象字段，递归合并"
-                    local merge_result=$(sudo yq eval-all \
-                        "select(fileIndex==0).$field = select(fileIndex==1).$field * select(fileIndex==0).$field | select(fileIndex==0)" \
-                        "$TEMP_FILE" "$MORE_FILE" -i 2>&1)
-                    if [[ $? -ne 0 ]]; then
-                        echo "   ✗ 合并对象失败: $merge_result"
-                        continue
-                    fi
+        echo "   找到字段: $(echo "$all_keys" | tr '\n' ' ')"
+
+        echo "[4] 使用 mihomo yq 合并配置..."
+        # 单次 eval-all 合并规则：
+        # - 新字段按 more_config 顺序添加到开头
+        # - 双方都是数组(!!seq)：more_config 追加到开头
+        # - 双方都是映射(!!map)：递归合并，more_config 优先
+        # - 其它情况（标量或类型不同）：more_config 覆盖
+        # - 清理输出中的所有注释
+        local merge_expr='
+            select(fi == 0) as $base |
+            select(fi == 1) as $more |
+            (($more // {}) | with_entries(.key as $k | select(($base | has($k)) | not))) as $new |
+            (
+                ($more // {}) | to_entries | .[] | .key as $k | select($base | has($k))
+            ) as $e ireduce ($base;
+                $e.key as $k |
+                if (($e.value | tag) == "!!seq") and ((.[$k] | tag) == "!!seq") then
+                    .[$k] = ($e.value + .[$k])
+                elif (($e.value | tag) == "!!map") and ((.[$k] | tag) == "!!map") then
+                    .[$k] = (.[$k] * $e.value)
                 else
-                    # 标量类型：直接覆盖
-                    echo "   - 标量字段，覆盖"
-                    local merge_result=$(sudo yq eval-all \
-                        "select(fileIndex==0).$field = select(fileIndex==1).$field | select(fileIndex==0)" \
-                        "$TEMP_FILE" "$MORE_FILE" -i 2>&1)
-                    if [[ $? -ne 0 ]]; then
-                        echo "   ✗ 覆盖字段失败: $merge_result"
-                        continue
-                    fi
-                fi
-                echo "   ✓ 已处理"
-            else
-                # 字段不存在：添加到文件开头
-                echo "   - 新字段，添加到开头"
-                
-                # 提取字段内容到临时文件
-                local field_file="/tmp/vpn_field_${field}.yaml"
-                yq eval "{\"$field\": .$field}" "$MORE_FILE" > "$field_file" 2>&1
-                if [[ $? -ne 0 ]]; then
-                    echo "   ✗ 提取字段失败"
-                    rm -f "$field_file"
-                    continue
-                fi
-                
-                # 合并：新字段 + 原配置
-                local merge_result=$(sudo yq eval-all '. as $item ireduce ({}; . * $item)' \
-                    "$field_file" "$TEMP_FILE" > /tmp/vpn_merged.yaml 2>&1)
-                if [[ $? -ne 0 ]]; then
-                    echo "   ✗ 添加新字段失败: $merge_result"
-                    rm -f "$field_file"
-                    continue
-                fi
-                
-                sudo mv /tmp/vpn_merged.yaml "$TEMP_FILE"
-                rm -f "$field_file"
-                echo "   ✓ 已添加"
-            fi
-        done <<< "$all_keys"
+                    .[$k] = $e.value
+                end
+            ) |
+            ($new * .) | (... comments = "")
+        '
+        local merge_result
+        if ! merge_result=$(sudo mihomo yq eval-all -i "$merge_expr" "$TEMP_FILE" "$MORE_FILE" 2>&1); then
+            echo "✗ 合并配置失败: $merge_result"
+            sudo rm -f "$TEMP_FILE"
+            return 1
+        fi
     fi
-    
-    # 验证生成的 YAML 是否有效
+
+    # 验证生成的 YAML 是否为有效的映射
     echo "[5] 验证合并后的配置文件..."
-    local validate_result=$(sudo yq eval '.' "$TEMP_FILE" > /dev/null 2>&1)
-    if [[ $? -ne 0 ]]; then
+    if ! sudo mihomo yq eval -e 'kind == "map"' "$TEMP_FILE" > /dev/null 2>&1; then
         echo "✗ 合并后的配置文件无效，恢复备份"
+        sudo rm -f "$TEMP_FILE"
         sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
         return 1
     fi
-    
+
     # 将处理后的文件替换原文件
     if ! sudo mv "$TEMP_FILE" "$CONFIG_FILE"; then
         echo "✗ 替换配置文件失败，恢复备份"
+        sudo rm -f "$TEMP_FILE"
         sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
         return 1
     fi
-    
+
     echo "   ✓ 配置文件合并成功"
 fi
 
 echo "[6] 重启 mihomo.service ..."
 if ! sudo systemctl restart mihomo.service; then
-    echo "✗ 重启服务失败，恢复备份配置"
-    sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
-    sudo systemctl restart mihomo.service
+    if [[ -f "$BACKUP_FILE" ]]; then
+        echo "✗ 重启服务失败，恢复备份配置"
+        sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
+        sudo systemctl restart mihomo.service
+    else
+        echo "✗ 重启服务失败（无备份可恢复）"
+    fi
     return 1
 fi
 
@@ -161,14 +128,18 @@ while true; do
     local STATUS=$(systemctl is-active mihomo.service)
     if [[ "$STATUS" == "active" ]]; then
         echo "✓ 服务已启动成功！"
-        sudo rm "$BACKUP_FILE"
+        sudo rm -f "$BACKUP_FILE"
         break
     fi
     
     if [[ $waited -ge $max_wait ]]; then
-        echo "✗ 服务启动超时，恢复备份配置"
-        sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
-        sudo systemctl restart mihomo.service
+        if [[ -f "$BACKUP_FILE" ]]; then
+            echo "✗ 服务启动超时，恢复备份配置"
+            sudo mv "$BACKUP_FILE" "$CONFIG_FILE"
+            sudo systemctl restart mihomo.service
+        else
+            echo "✗ 服务启动超时（无备份可恢复）"
+        fi
         sudo journalctl -u mihomo.service -n 20 --no-pager
         return 1
     fi
