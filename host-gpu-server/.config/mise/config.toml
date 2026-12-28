@@ -1,4 +1,5 @@
 [tools]
+delta = "latest"
 fzf = "latest"
 gh = "latest"
 helix = "latest"
