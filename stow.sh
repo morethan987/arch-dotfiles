@@ -12,7 +12,7 @@ case ${1:?usage: stow.sh <laptop|headlessarch|gpu-server>} in
           xdg-desktop-portal-termfilechooser yazi zathura zed zk zsh host-laptop)
     enable=(airpipe.service);;      # mping.timer stays disabled on the laptop (unit files kept)
   headlessarch)
-    pkgs=(zsh clish helix mise pueue scripts srp systemd vpn host-headlessarch)
+    pkgs=(zsh clish helix mise pueue scripts srp systemd vpn host-headlessarch git)
     enable=(cauth.service pueued.service);;
   gpu-server)
     # host-gpu-server carries the whole mise config: this server shares no tools with the others
