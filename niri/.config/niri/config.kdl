@@ -76,7 +76,7 @@ input {
 // https://yalter.github.io/niri/Configuration:-Outputs
 // Remember to uncomment the node by removing "/-"!
 output "HDMI-A-1" {
-    off
+    // off
 }
 
 output "eDP-1" {
@@ -280,7 +280,6 @@ spawn-at-startup "/usr/lib/polkit-kde-authentication-agent-1"
 spawn-at-startup "noctalia"
 spawn-at-startup "dbus-update-activation-environment" "--all"
 spawn-sh-at-startup "/usr/bin/wl-clip-persist --clipboard regular"
-spawn-sh-at-startup "/usr/sbin/gnome-keyring-daemon --start --components=secrets"
 
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
@@ -494,7 +493,7 @@ binds {
     // XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
 
     // touch pad toggle
-    XF86TouchpadToggle allow-when-locked=true { spawn-sh "/home/morethan/.config/scripts/toggle_touchpad.sh"; }
+    XF86TouchpadToggle repeat=false { toggle-touchpad; }
 
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
     // You can also move the mouse into the top-left hot corner,
@@ -550,6 +549,9 @@ binds {
     Mod+Shift+Ctrl+J     { move-column-to-monitor-down; }
     Mod+Shift+Ctrl+K     { move-column-to-monitor-up; }
     Mod+Shift+Ctrl+L     { move-column-to-monitor-right; }
+
+    Mod+Ctrl+Alt+J { move-column-to-new-workspace-below; }
+    Mod+Ctrl+Alt+K { move-column-to-new-workspace-above; }
 
     // Alternatively, there are commands to move just a single window:
     // Mod+Shift+Ctrl+Left  { move-window-to-monitor-left; }

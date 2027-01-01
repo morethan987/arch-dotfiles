@@ -1,19 +1,18 @@
 #!/bin/zsh
 
-# wl-screenrec 录屏函数
+# wl-screenrec 录屏函数（支持自动检测并选择音源）
 # 用法：srw [码率MB]
 # 示例：
 # 1. 使用默认 5 MB/s 码率（约 40 Mbps）：srw
 # 2. 使用 10 MB/s 码率（约 80 Mbps）：srw 10
 # 3. 使用 2 MB/s 码率（约 16 Mbps）：srw 2
 
-
 # 帮助信息
 if [[ "$1" == "-h" || "$1" == "--help" ]]; then
     cat <<EOF
 Usage: srw [bitrate_MBps]
 
-Screen recording helper based on wl-screenrec.
+Screen recording helper based on wl-screenrec with interactive audio selection.
 
 Arguments:
 bitrate_MBps    Optional. Target bitrate in MB/s (default: 5 MB/s)
@@ -37,39 +36,184 @@ fi
 # wl-screenrec 需要的格式：如 "10 MB"
 local BITRATE_STR="${BITRATE_MBS} MB"
 
-# 输出目录与文件
+# ---------- 音源检测与选择 ----------
+local use_audio=0
+local selected_audio_device=""
+local selected_audio_label="无 (静音)"
+
+if ! command -v pactl >/dev/null 2>&1; then
+    echo "⚠️ 未找到 pactl 命令（通常由 pipewire-pulse 或 libpulse 提供），将尝试使用系统默认音源。"
+    use_audio=1
+    selected_audio_label="系统默认捕获设备"
+else
+    local -a audio_names audio_descs
+    local name desc
+
+    # 同时读取设备 Name 和可读 Description
+    while IFS=$'\t' read -r name desc; do
+        [[ -n "$name" ]] || continue
+        audio_names+=("$name")
+        audio_descs+=("$desc")
+    done < <(LC_ALL=C pactl list sources 2>/dev/null | awk '
+        BEGIN { name = ""; desc = "" }
+        /^Source #/ {
+            if (name != "") print name "\t" (desc != "" ? desc : name)
+            name = ""; desc = ""
+        }
+        /^[[:space:]]*Name:[[:space:]]+/ {
+            sub(/^[[:space:]]*Name:[[:space:]]+/, "")
+            name = $0
+        }
+        /^[[:space:]]*Description:[[:space:]]+/ {
+            sub(/^[[:space:]]*Description:[[:space:]]+/, "")
+            desc = $0
+        }
+        END {
+            if (name != "") print name "\t" (desc != "" ? desc : name)
+        }
+    ')
+
+    local count=${#audio_names}
+
+    if (( count == 0 )); then
+        echo "⚠️ 未检测到可用音源设备，将以静音模式录制。"
+    elif (( count == 1 )); then
+        use_audio=1
+        selected_audio_device="${audio_names[1]}"
+        selected_audio_label="${audio_descs[1]}"
+        echo "🔊 自动选中唯一音源: ${selected_audio_label}"
+    else
+        # 确定默认选项：优先当前默认输出设备的 .monitor（系统内录），其次第一个 monitor，最后第一个设备
+        local default_sink default_monitor default_idx=1
+        default_sink=$(LC_ALL=C pactl get-default-sink 2>/dev/null)
+        [[ -n "$default_sink" ]] && default_monitor="${default_sink}.monitor"
+
+        local i first_monitor=0
+        for (( i = 1; i <= count; i++ )); do
+            if [[ -n "$default_monitor" && "${audio_names[$i]}" == "$default_monitor" ]]; then
+                default_idx=$i
+                break
+            fi
+            if (( first_monitor == 0 )) && [[ "${audio_names[$i]}" == *.monitor ]]; then
+                first_monitor=$i
+            fi
+        done
+        if [[ -z "$default_monitor" ]] && (( first_monitor > 0 )); then
+            default_idx=$first_monitor
+        fi
+
+        echo "--- 检测到多个音源设备 ---"
+        echo "  0) [静音] 不录制声音"
+        for (( i = 1; i <= count; i++ )); do
+            local tag="[麦克风/输入]"
+            [[ "${audio_names[$i]}" == *.monitor ]] && tag="[系统声音]"
+            local mark=""
+            (( i == default_idx )) && mark=" (默认)"
+            echo "  ${i}) ${tag} ${audio_descs[$i]}${mark}"
+            echo "     ↳ ${audio_names[$i]}"
+        done
+        echo "--------------------------"
+
+        local choice
+        while true; do
+            read -r "choice?请选择音源 [0-${count}] (直接回车选 ${default_idx}): " || return 1
+            if [[ -z "$choice" ]]; then
+                choice="$default_idx"
+            fi
+            if [[ "$choice" =~ ^[0-9]+$ ]] && (( 10#$choice == 0 )); then
+                use_audio=0
+                selected_audio_device=""
+                selected_audio_label="无 (静音)"
+                break
+            elif [[ "$choice" =~ ^[0-9]+$ ]] && (( 10#$choice >= 1 && 10#$choice <= count )); then
+                choice=$((10#$choice))
+                use_audio=1
+                selected_audio_device="${audio_names[$choice]}"
+                selected_audio_label="${audio_descs[$choice]}"
+                break
+            else
+                echo "⚠️ 无效输入，请输入 0 到 ${count} 之间的数字。"
+            fi
+        done
+    fi
+fi
+
+# ---------- 区域选择 ----------
+echo "请用鼠标选择录制区域（按 Esc 取消）..."
+local GEOMETRY
+GEOMETRY=$(slurp)
+if [[ -z "$GEOMETRY" ]]; then
+    echo "⚠️ 已取消区域选择。"
+    return 1
+fi
+
+# 输出目录与文件（先录防崩且允许非严格 DTS 的 MKV，录完无损转封装为 MP4）
 local OUTPUT_DIR="$HOME/Videos"
-local FILENAME="wl-screenrec_$(date +%Y%m%d_%H%M%S).mp4"
-local OUTPUT_PATH="$OUTPUT_DIR/$FILENAME"
+local BASE_NAME="wl-screenrec_$(date +%Y%m%d_%H%M%S)"
+local MKV_PATH="$OUTPUT_DIR/${BASE_NAME}.mkv"
+local MP4_PATH="$OUTPUT_DIR/${BASE_NAME}.mp4"
 
 mkdir -p "$OUTPUT_DIR"
 
+# 组装 wl-screenrec 参数（-m 60 过滤合成器同时间戳重复帧）
+local -a wl_args=(
+    --codec hevc
+    --low-power=off
+    --max-fps 60
+    --bitrate "${BITRATE_STR}"
+    -g "${GEOMETRY}"
+    -f "${MKV_PATH}"
+)
+
+if (( use_audio )); then
+    wl_args+=(--audio)
+    if [[ -n "$selected_audio_device" ]]; then
+        wl_args+=(--audio-device "$selected_audio_device")
+    fi
+fi
+
 echo "--- 启动 wl-screenrec ---"
-echo "  >> 编码器: HEVC (H.265)"
+echo "  >> 编码器: HEVC (H.265) / 60fps 上限"
 echo "  >> 目标码率: ${BITRATE_STR}"
-echo "  >> 输出文件: ${OUTPUT_PATH}"
-echo "  >> 请用鼠标选择录制区域，按 Ctrl+C 停止录制。"
+echo "  >> 音频设备: ${selected_audio_label}"
+echo "  >> 录制容器: ${MKV_PATH}（录完自动无损转 MP4）"
+echo "  >> 录制中，按 Ctrl+C 停止录制。"
 echo "--------------------------"
 
-wl-screenrec \
-    --codec hevc \
-    --low-power=off \
-    --bitrate "${BITRATE_STR}" \
-    -g "$(slurp)" \
-    -f "${OUTPUT_PATH}"
+# 录制阶段用 ':' 捕获 INT（不改变 wl-screenrec 自身收到 Ctrl+C 正常停录的行为，但防止外层函数直接中止）
+{
+    trap ':' INT
+    wl-screenrec "${wl_args[@]}"
+    local exit_code=$?
 
-if [[ $? -eq 0 ]]; then
-    # 获取视频大小
-    if [[ -f "$OUTPUT_PATH" ]]; then
-        local FILE_SIZE_BYTES
-        FILE_SIZE_BYTES=$(stat -c%s "$OUTPUT_PATH")
-        local FILE_SIZE_MB
+    if [[ -s "$MKV_PATH" ]]; then
+        local FINAL_PATH="$MKV_PATH"
+        if command -v ffmpeg >/dev/null 2>&1; then
+            echo "🔄 正在无损转封装为 MP4..."
+            # 转封装阶段彻底忽略 INT，防止连按两次 Ctrl+C 把正在写入的 MP4 打断
+            trap '' INT
+            if ffmpeg -hide_banner -loglevel error -y -i "$MKV_PATH" -c copy -movflags +faststart "$MP4_PATH"; then
+                rm -f "$MKV_PATH"
+                FINAL_PATH="$MP4_PATH"
+            else
+                rm -f "$MP4_PATH"
+                echo "⚠️ MP4 转封装失败，已保留可直接播放的原 MKV 文件。"
+            fi
+        fi
+
+        local FILE_SIZE_BYTES FILE_SIZE_MB
+        FILE_SIZE_BYTES=$(stat -c%s "$FINAL_PATH")
         FILE_SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $FILE_SIZE_BYTES / (1024*1024)}")
-        echo "✅ 录制完成！文件已保存到: ${OUTPUT_PATH}"
+        if (( exit_code == 0 || exit_code == 130 )); then
+            echo "✅ 录制完成！文件已保存到: ${FINAL_PATH}"
+        else
+            echo "⚠️ 录制异常中断（退出码 ${exit_code}），但已保住此前素材: ${FINAL_PATH}"
+        fi
         echo "📏 视频大小: ${FILE_SIZE_MB} MB"
     else
-        echo "⚠️ 录制结束，但未找到输出文件。"
+        echo "❌ 录制失败或被中断，未生成有效视频文件。"
     fi
-else
-    echo "❌ 录制失败或被中断！"
-fi
+} always {
+    # 无论成功、失败还是提前 return，都恢复终端默认的 Ctrl+C 行为
+    trap - INT
+}
